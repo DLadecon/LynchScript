@@ -1,0 +1,826 @@
+-- Demonfall | Improved Edition (Linoria UI)
+-- All original functionality preserved, logic improved, duplicates removed, safer loops.
+-- WARNING: Use at your own risk.
+
+-- ======= Services & Vars =======
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+
+local plr = Players.LocalPlayer
+
+-- UI Library (trimmed Linoria repo)
+local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+local Options = Library.Options
+local Toggles = Library.Toggles
+
+Library.ForceCheckbox = false
+Library.ShowToggleFrameInKeybinds = true
+
+-- ======= SETTINGS =======
+local Settings = {
+    -- Farming
+    TpSpeed = 80,
+    ChosenMob = "GenericOni",
+    ChosenBoss = "Okuro",
+    ChosenTargetList = "sanemii",
+    autofarm = {
+        mobs = false,
+        boss = false,
+        sanemii = false,
+        castle = false,
+    },
+
+    -- Trinkets/Ore/Flower
+    RandomTrinketFarm = false,
+    FarmOre = false,
+    ChosenOre = "Sun Ore",
+    FarmFlower = false,
+    ChosenFlower = "Flower1",
+
+    -- Misc
+    InfiniteJump = false,
+    AutoPickup = false,
+    NoClip = false,
+    InfiniteEnergy = false,
+    InfiniteHealth = false,
+
+    -- Auto skills
+    AutoBreath = false,
+    AutoSkills = {}, -- map 1..8 => bool
+
+    -- Dupe
+    SelectedItem = nil,
+}
+
+-- ======= Helper Utilities =======
+local function safeCharacter()
+    return plr and plr.Character
+end
+
+local function safeHRP()
+    local c = safeCharacter()
+    return (c and c:FindFirstChild("HumanoidRootPart")) and c.HumanoidRootPart or nil
+end
+
+local function safeWait(t) task.wait(t or 0.1) end
+
+local currentTween = nil
+local antifall = nil
+local noclipConn = nil
+local loopThreads = {} -- hold threads to allow clean stops
+
+local function cancelCurrentTween()
+    if currentTween then
+        pcall(function() currentTween:Cancel() end)
+        currentTween = nil
+    end
+    if antifall and antifall.Parent then
+        pcall(function() antifall:Destroy() end)
+        antifall = nil
+    end
+    if noclipConn then
+        pcall(function() noclipConn:Disconnect() end)
+        noclipConn = nil
+    end
+end
+
+local function noclip()
+    local c = safeCharacter()
+    if not c then return end
+    for _, part in ipairs(c:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            part.CanCollide = false
+        end
+    end
+end
+
+local function moveto_cf(targetCFrame, speed)
+    if not safeHRP() then return end
+    cancelCurrentTween()
+
+    local hrp = safeHRP()
+    local dist = (hrp.Position - targetCFrame.Position).Magnitude
+    local duration = (speed > 0 and dist / speed) or 0.1
+    local info = TweenInfo.new(math.max(duration, 0.01), Enum.EasingStyle.Linear)
+    local ok, tween = pcall(function()
+        return TweenService:Create(hrp, info, {CFrame = targetCFrame})
+    end)
+    if not ok or not tween then
+        -- fallback: teleport gently
+        hrp.CFrame = targetCFrame
+        return
+    end
+
+    -- antifall & noclip
+    if not hrp:FindFirstChild("BodyVelocity") then
+        antifall = Instance.new("BodyVelocity")
+        antifall.Velocity = Vector3.new(0, 0, 0)
+        antifall.MaxForce = Vector3.new(0, math.huge, 0)
+        antifall.Parent = hrp
+        noclipConn = RunService.Stepped:Connect(noclip)
+    end
+
+    tween:Play()
+    currentTween = tween
+
+    tween.Completed:Connect(function()
+        cancelCurrentTween()
+    end)
+
+    -- safety monitor: stop tween if farming toggles off
+    spawn(function()
+        while tween and tween.PlaybackState == Enum.PlaybackState.Playing do
+            if not (Settings.autofarm.mobs or Settings.autofarm.boss or Settings.autofarm.sanemii or Settings.autofarm.castle) then
+                pcall(function() tween:Cancel() end)
+                cancelCurrentTween()
+                break
+            end
+            task.wait(0.08)
+        end
+    end)
+end
+
+-- ======= Target utilities =======
+local target_lists = {
+    sanemii = {"Green Demon", "GenericOni", "GenericSlayer", "Enemy", "ShinobuRaid", "RengokuRaid", "raidyoriichi", "Yoriichi", "raidkokushibo", "KokushiboRaid"},
+    castle = {"GenericOni", "Kokushibo", "Akaza", "Okuro", "Doma"},
+}
+
+local function getClosestModelByNames(names)
+    if not safeHRP() then return nil end
+    local hrp = safeHRP()
+    local closest, cdist = nil, math.huge
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("Model") and table.find(names, obj.Name) then
+            local ok, pos = pcall(function() return obj:GetModelCFrame().p end)
+            if ok and pos then
+                local d = (hrp.Position - pos).Magnitude
+                if d < cdist then
+                    closest, cdist = obj, d
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function getClosestModelByName(name)
+    if not safeHRP() then return nil end
+    local hrp = safeHRP()
+    local closest, cdist = nil, math.huge
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("Model") and obj.Name == name then
+            local ok, pos = pcall(function() return obj:GetModelCFrame().p end)
+            if ok and pos then
+                local d = (hrp.Position - pos).Magnitude
+                if d < cdist then
+                    closest, cdist = obj, d
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function isExecuted(model) return model:FindFirstChild("Executed") ~= nil end
+local function isDown(model) return model:FindFirstChild("Down") ~= nil end
+
+-- ======= Combat helpers =======
+local function clearDebuffsOnCharacter()
+    local c = safeCharacter()
+    if not c then return end
+    for _, v in ipairs(c:GetChildren()) do
+        if v:IsA("StringValue") and v.Name:match("Stun|Attacking|AttackAnnounce|Busy|Cooldown|Sequence") then
+            pcall(function() v:Destroy() end)
+        end
+    end
+end
+
+local function pressKey(key)
+    pcall(function() game:GetService('VirtualInputManager'):SendKeyEvent(true, key, false, game) end)
+end
+
+local function attackTargetModel(target)
+    if not target or not target:IsA("Model") then return end
+    local c = safeCharacter()
+    if not c then return end
+
+    local characterModel = c:FindFirstChildWhichIsA("Model")
+    local hasKatana = characterModel and characterModel:FindFirstChild("Blade")
+
+    if hasKatana then
+        -- ensure equipped
+        local equipped = characterModel:FindFirstChild("Equipped")
+        if equipped and not equipped.Part0 then
+            pressKey("R")
+        end
+        local attackType = target:FindFirstChild("Block") and "Heavy" or "Server"
+        pcall(function() ReplicatedStorage.Remotes.Async:FireServer("Katana", attackType) end)
+    else
+        pcall(function() ReplicatedStorage.Remotes.Async:FireServer("Combat", "Server") end)
+    end
+end
+
+local lastDownTime = 0
+local function handleDown(target)
+    local now = tick()
+    if now - lastDownTime < 0.9 then return end
+    lastDownTime = now
+    if not target or not target:GetModelCFrame then return end
+    moveto_cf(target:GetModelCFrame() * CFrame.new(0, 0, 3), Settings.TpSpeed)
+    task.wait(0.1)
+    pcall(function() ReplicatedStorage.Remotes.Sync:InvokeServer("Character", "Execute") end)
+end
+
+-- ======= Autofarm loop (consolidated) =======
+local function autofarm_loop_factory(kind) -- kind = "mobs" or "boss"
+    return function()
+        while Settings.autofarm[kind] do
+            task.wait(0.1)
+            pcall(function()
+                local chosen = (kind == "mobs") and Settings.ChosenMob or Settings.ChosenBoss
+                if not chosen then return end
+                local target
+                if kind == "mobs" then
+                    target = getClosestModelByName(chosen)
+                else
+                    target = getClosestModelByName(chosen)
+                end
+                if not target then
+                    -- optionally try target lists if sanemii/castle toggles
+                    if kind == "mobs" and (Settings.autofarm.sanemii or Settings.autofarm.castle) then
+                        local listKey = Settings.ChosenTargetList or "sanemii"
+                        target = getClosestModelByNames(target_lists[listKey] or {})
+                    end
+                end
+                if not target then return end
+
+                -- skip executed targets
+                if isExecuted(target) then
+                    task.wait(0.5)
+                    return
+                end
+
+                local ok, pos = pcall(function() return target:GetModelCFrame().p end)
+                if not ok or not pos then return end
+
+                local hrp = safeHRP()
+                local dist = hrp and (hrp.Position - pos).Magnitude or math.huge
+
+                if not isExecuted(target) then
+                    moveto_cf(target:GetModelCFrame() * CFrame.new(0, 0, 3), Settings.TpSpeed)
+                end
+
+                if dist <= 10 then
+                    attackTargetModel(target)
+                end
+
+                if isDown(target) then
+                    handleDown(target)
+                end
+
+                clearDebuffsOnCharacter()
+            end)
+        end
+    end
+end
+
+-- threads registration so they can be cancelled when toggles turn off
+local function startThread(name, fn)
+    if loopThreads[name] then return end
+    loopThreads[name] = true
+    spawn(function()
+        fn()
+        loopThreads[name] = nil
+    end)
+end
+
+-- ======= Radial loops to keep sanemii/castle behavior =======
+spawn(function()
+    while task.wait(0.8) do
+        -- sanemii / castle combined handling: if either enabled, set ChosenTargetList and run the sanemii-type autofarm
+        if Settings.autofarm.castle then
+            Settings.ChosenTargetList = "castle"
+            if not loopThreads["sanemii"] then startThread("sanemii", autofarm_loop_factory("mobs")) end
+        elseif Settings.autofarm.sanemii then
+            Settings.ChosenTargetList = "sanemii"
+            if not loopThreads["sanemii"] then startThread("sanemii", autofarm_loop_factory("mobs")) end
+        end
+    end
+end)
+
+-- Start/stop simple loops for mobs/boss
+local function updateAutofarm(kind, enable)
+    if enable then
+        if not loopThreads[kind] then startThread(kind, autofarm_loop_factory(kind)) end
+    else
+        loopThreads[kind] = nil -- will naturally let thread stop due to Settings flag
+    end
+end
+
+-- ======= Trinket / Ore / Flower farming =======
+local Ore_list = {"Sun Ore", "Iron Ore"}
+local Flower_list = {"Flower1", "Flower2", "Flower3"}
+
+local function getNearestOreByName(name)
+    local dist, ore = math.huge, nil
+    local player = Players.LocalPlayer
+    local char = player.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return nil end
+    for _, v in ipairs(Workspace.Map.Minerals:GetDescendants()) do
+        if v.Name == "MineralName" and v.Value == name then
+            local parent = v.Parent
+            if parent and parent.Position then
+                local d = (char.HumanoidRootPart.Position - parent.Position).Magnitude
+                if d < dist then dist, ore = d, parent end
+            end
+        end
+    end
+    return ore
+end
+
+spawn(function()
+    while task.wait(0.6) do
+        if Settings.RandomTrinketFarm then
+            pcall(function()
+                for _, v in ipairs(Workspace:GetChildren()) do
+                    if not Settings.RandomTrinketFarm then break end
+                    if v:FindFirstChild("PickableItem") and v:FindFirstChild("Part") then
+                        local char = safeCharacter()
+                        if char and char:FindFirstChild("HumanoidRootPart") then
+                            char.HumanoidRootPart.CFrame = v.Part.CFrame
+                            task.wait(0.5)
+                            ReplicatedStorage.Remotes.Async:FireServer("Character", "Interaction", v.Part)
+                            task.wait(1)
+                        end
+                    end
+                end
+            end)
+        end
+
+        if Settings.FarmOre then
+            pcall(function()
+                local ore = getNearestOreByName(Settings.ChosenOre or Ore_list[1])
+                if ore then
+                    local char = safeCharacter()
+                    if char and char:FindFirstChild("HumanoidRootPart") then
+                        local dist = (char.HumanoidRootPart.Position - ore.Position).Magnitude
+                        if dist <= 5 then
+                            ReplicatedStorage.Remotes.Sync:InvokeServer("Pickaxe", "Server")
+                        else
+                            moveto_cf(ore.CFrame, tonumber(Settings.TpSpeed or 100))
+                        end
+                    end
+                end
+            end)
+        end
+
+        if Settings.FarmFlower then
+            pcall(function()
+                local chosen = Settings.ChosenFlower or Flower_list[1]
+                local chosenFlower = Workspace.Map:FindFirstChild(chosen)
+                if chosenFlower then
+                    local cframe = chosenFlower:GetModelCFrame()
+                    local char = safeCharacter()
+                    if char and char:FindFirstChild("HumanoidRootPart") then
+                        char.HumanoidRootPart.CFrame = cframe
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- ======= Teleports =======
+local function buildNPCList()
+    local list = {}
+    for _, v in ipairs(Workspace.Npcs:GetChildren()) do
+        table.insert(list, v.Name)
+    end
+    table.sort(list)
+    return list
+end
+
+local function teleportToNpcByName(name)
+    if not name then return end
+    local npc = Workspace.Npcs:FindFirstChild(name)
+    if npc then
+        local pos
+        pcall(function() pos = npc.WorldPivot and npc.WorldPivot.Position end)
+        if pos then
+            local hrp = safeHRP()
+            if hrp then hrp.CFrame = CFrame.new(pos) end
+        end
+    end
+end
+
+local breathNPCs = {
+    ["Flower Breathing"] = Workspace.Npcs:FindFirstChild("Tsuyuri"),
+    ["Flame Breathing"] = Workspace.Npcs:FindFirstChild("Rengoku"),
+    ["Insect Breathing"] = Workspace.Npcs:FindFirstChild("Shinobu"),
+    ["Love Breathing"] = Workspace.Npcs:FindFirstChild("Mitsuri"),
+    ["Mist Breathing"] = Workspace.Npcs:FindFirstChild("Tokito"),
+    ["Moon Breathing"] = Workspace.Npcs:FindFirstChild("Kokushibo"),
+    ["Snake Breathing"] = Workspace.Npcs:FindFirstChild("Iguro"),
+    ["Sound Breathing"] = Workspace.Npcs:FindFirstChild("Uzui"),
+    ["Stone Breathing"] = Workspace.Npcs:FindFirstChild("Gyoumei"),
+    ["Sun Breathing"] = Workspace.Npcs:FindFirstChild("Tanjiro"),
+    ["Thunder Breathing"] = Workspace.Npcs:FindFirstChild("Kujima"),
+    ["Water Breathing"] = Workspace.Npcs:FindFirstChild("Urokodaki"),
+    ["Wind Breathing"] = Workspace.Npcs:FindFirstChild("Grimm"),
+}
+
+-- ======= Auto Skills =======
+local function clearDebuffs(character)
+    if not character then return end
+    for _, v in ipairs({"Busy", "Slow"}) do
+        local node = character:FindFirstChild(v)
+        if node then pcall(function() node:Destroy() end) end
+    end
+end
+
+local function autoBreathLoop()
+    while Settings.AutoBreath do
+        task.wait(1)
+        local char = safeCharacter()
+        if char then
+            clearDebuffs(char)
+            local breathing = plr:FindFirstChild("Breathing")
+            if breathing and breathing.Value ~= 80 then
+                pcall(function() ReplicatedStorage.Remotes.Async:FireServer("Character", "Breath", true) end)
+            end
+        end
+    end
+end
+
+local function getNearbyMobs(range)
+    local mobs = {}
+    local char = safeCharacter()
+    if not char then return mobs end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return mobs end
+    for _, mob in ipairs(Workspace:GetChildren()) do
+        if mob:FindFirstChild("HumanoidRootPart") and mob:FindFirstChild("Humanoid") and mob.Humanoid.Health > 0 then
+            local d = (mob.HumanoidRootPart.Position - root.Position).Magnitude
+            if d <= range then table.insert(mobs, mob) end
+        end
+    end
+    return mobs
+end
+
+local function startSkillLoop(skillNumber)
+    while Settings.AutoSkills[skillNumber] do
+        local mobs = getNearbyMobs(50)
+        if #mobs > 0 then
+            local key = (skillNumber == 1 and Enum.KeyCode.One) or (skillNumber == 2 and Enum.KeyCode.Two) or
+                        (skillNumber == 3 and Enum.KeyCode.Three) or (skillNumber == 4 and Enum.KeyCode.Four) or
+                        (skillNumber == 5 and Enum.KeyCode.Five) or (skillNumber == 6 and Enum.KeyCode.Six) or
+                        (skillNumber == 7 and Enum.KeyCode.Seven) or (skillNumber == 8 and Enum.KeyCode.Eight)
+            pcall(function() game:GetService('VirtualInputManager'):SendKeyEvent(true, key, false, game) end)
+            task.wait(1)
+        else
+            task.wait(0.12)
+        end
+    end
+end
+
+-- ======= Dupe =======
+local function dupeItemByName(name)
+    if not name or name == "" then
+        Library:Notify({Title = "Error!", Description = "No item selected.", Time = 3})
+        return
+    end
+    local args = {"HUD", "Inventory", "Drop", name, -9999999999999999999999}
+    pcall(function() ReplicatedStorage.Remotes.Sync:InvokeServer(unpack(args)) end)
+    Library:Notify({Title = "Dupe", Description = "Dupe attempted for "..name, Time = 3})
+end
+
+-- ======= Simple ESP (lightweight) =======
+local ESP_ENABLED = false
+local espFolder = Instance.new("Folder")
+espFolder.Name = "DF_ESP"
+espFolder.Parent = game:GetService("CoreGui") -- lightweight
+
+local function clearESP()
+    for _, c in ipairs(espFolder:GetChildren()) do pcall(function() c:Destroy() end) end
+end
+
+local function createESPForModel(model)
+    if not model or not model:FindFirstChild("HumanoidRootPart") then return end
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "DF_ESP_"..model:GetDebugId()
+    billboard.Adornee = model.HumanoidRootPart
+    billboard.Size = UDim2.new(0, 100, 0, 40)
+    billboard.AlwaysOnTop = true
+    local label = Instance.new("TextLabel", billboard)
+    label.Size = UDim2.new(1,0,1,0)
+    label.BackgroundTransparency = 1
+    label.Text = model.Name
+    label.TextScaled = true
+    label.Font = Enum.Font.SourceSansBold
+    label.TextStrokeTransparency = 0.6
+    billboard.Parent = espFolder
+end
+
+spawn(function()
+    while task.wait(0.7) do
+        if ESP_ENABLED then
+            clearESP()
+            for _, obj in ipairs(Workspace:GetChildren()) do
+                if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") and obj.Name ~= plr.Name then
+                    pcall(function() createESPForModel(obj) end)
+                end
+            end
+        else
+            clearESP()
+        end
+    end
+end)
+
+-- ======= UI (Linoria improved layout) =======
+local WindowUI = Library:CreateWindow({
+    Title = "Demonfall | Improved Edition",
+    Footer = "by LynchYT (Improved)",
+    Icon = 95816097006870,
+    NotifySide = "Right",
+    ShowCustomCursor = true,
+})
+
+local TabsUI = {
+    AutoFarm = WindowUI:AddTab("Auto Farm", "user"),
+    Trinkets = WindowUI:AddTab("Trinkets", "dollar-sign"),
+    Skills = WindowUI:AddTab("Skills", "bot"),
+    Teleports = WindowUI:AddTab("Teleports", "plane"),
+    Misc = WindowUI:AddTab("Misc", "settings"),
+    Dupe = WindowUI:AddTab("Dupe", "crown"),
+    UI = WindowUI:AddTab("UI Settings", "settings"),
+}
+
+-- Auto Farm Tab
+local AFLeft = TabsUI.AutoFarm:AddLeftGroupbox("Farm Controls")
+local AFRight = TabsUI.AutoFarm:AddRightGroupbox("Quick Teleports / Options")
+
+AFLeft:AddDropdown("UI_MobList", {
+    Values = {"Green Demon", "GenericOni", "FrostyOni", "Blue Demon", "GenericSlayer", "Zenitsu"},
+    Default = 1,
+    Text = "Mob Select",
+    Callback = function(v) Settings.ChosenMob = v end,
+})
+
+AFLeft:AddToggle("UI_FarmMobs", {
+    Text = "Farm Mobs",
+    Default = false,
+    Callback = function(v)
+        Settings.autofarm.mobs = v
+        updateAutofarm("mobs", v)
+    end,
+})
+
+AFLeft:AddDropdown("UI_BossList", {
+    Values = {"Kaigaku", "Gyutaro"},
+    Default = 1,
+    Text = "Boss Select",
+    Callback = function(v) Settings.ChosenBoss = v end,
+})
+
+AFLeft:AddToggle("UI_FarmBoss", {
+    Text = "Farm Boss",
+    Default = false,
+    Callback = function(v)
+        Settings.autofarm.boss = v
+        updateAutofarm("boss", v)
+    end,
+})
+
+AFLeft:AddToggle("UI_FarmSanemii", {
+    Text = "Auto farm sanemii raid",
+    Default = false,
+    Callback = function(v)
+        Settings.autofarm.sanemii = v
+    end,
+})
+
+AFLeft:AddToggle("UI_FarmCastle", {
+    Text = "Auto farm castle raid",
+    Default = false,
+    Callback = function(v)
+        Settings.autofarm.castle = v
+    end,
+})
+
+AFLeft:AddSlider("UI_TweenSpeed", {
+    Text = "Tween Speed",
+    Default = Settings.TpSpeed,
+    Min = 20,
+    Max = 400,
+    Rounding = 0,
+    Callback = function(v) Settings.TpSpeed = v end,
+})
+
+-- Quick teleports (moved here for convenience)
+AFRight:AddButton({
+    Text = "Teleport To Sanemi",
+    Func = function()
+        local npc = Workspace.Npcs:FindFirstChild("Shinazugawa")
+        if npc and safeCharacter() and npc:FindFirstChild("HumanoidRootPart") then
+            safeCharacter():SetPrimaryPartCFrame(npc.HumanoidRootPart.CFrame)
+        else warn("Shinazugawa not found") end
+    end,
+})
+
+AFRight:AddButton({
+    Text = "Teleport To Ubuyashiki",
+    Func = function()
+        local npc = Workspace.Npcs:FindFirstChild("Ubuyashiki")
+        if npc and safeCharacter() and npc:FindFirstChild("HumanoidRootPart") then
+            safeCharacter():SetPrimaryPartCFrame(npc.HumanoidRootPart.CFrame)
+        else warn("Ubuyashiki not found") end
+    end,
+})
+
+-- Trinkets Tab
+local TRLeft = TabsUI.Trinkets:AddLeftGroupbox("Trinket / Ore / Flower")
+TRLeft:AddToggle("UI_RandomTrinketFarm", {
+    Text = "Farm Random Trinket",
+    Default = false,
+    Callback = function(v) Settings.RandomTrinketFarm = v end,
+})
+TRLeft:AddDropdown("UI_OreList", {
+    Values = Ore_list,
+    Default = 1,
+    Text = "Choose Ore",
+    Callback = function(v) Settings.ChosenOre = v end,
+})
+TRLeft:AddToggle("UI_FarmOre", {
+    Text = "Farm Ore",
+    Default = false,
+    Callback = function(v) Settings.FarmOre = v end,
+})
+TRLeft:AddDropdown("UI_FlowerList", {
+    Values = Flower_list,
+    Default = 1,
+    Text = "Choose Flower",
+    Callback = function(v)
+        Settings.ChosenFlower = v
+    end,
+})
+TRLeft:AddToggle("UI_FarmFlower", {
+    Text = "Farm Flower",
+    Default = false,
+    Callback = function(v) Settings.FarmFlower = v end,
+})
+
+-- Skills Tab
+local SKLeft = TabsUI.Skills:AddLeftGroupbox("Skills")
+SKLeft:AddToggle("UI_AutoBreath", {
+    Text = "Auto Breath",
+    Default = false,
+    Callback = function(v)
+        Settings.AutoBreath = v
+        if v then
+            spawn(autoBreathLoop)
+        end
+    end,
+})
+
+-- Add 1..8 toggles for auto skills
+for i = 1, 8 do
+    local idx = i
+    SKLeft:AddToggle("UI_AutoSkill"..i, {
+        Text = "Auto Skill "..i,
+        Default = false,
+        Callback = function(v)
+            Settings.AutoSkills[idx] = v
+            if v then spawn(function() startSkillLoop(idx) end) end
+        end,
+    })
+end
+
+-- Teleports Tab
+local TELLeft = TabsUI.Teleports:AddLeftGroupbox("NPCs")
+local npcList = buildNPCList()
+TELLeft:AddDropdown("UI_NpcList", { Values = npcList, Default = 1, Text = "Choose NPC", Callback = function(v) Settings.SelectedNpc = v end })
+TELLeft:AddButton({ Text = "Teleport NPC", Func = function() teleportToNpcByName(Settings.SelectedNpc) end })
+
+local TELRight = TabsUI.Teleports:AddRightGroupbox("Breathing Teacher")
+TELRight:AddDropdown("UI_BreathList", {
+    Values = (function() local t = {}; for k,_ in pairs(breathNPCs) do table.insert(t,k) end; table.sort(t); return t end)(),
+    Default = 1,
+    Text = "Breathing Teacher",
+    Callback = function(v) Settings.SelectedBreath = v end,
+})
+TELRight:AddButton({ Text = "Teleport To Breath NPC", Func = function()
+    local npc = breathNPCs[Settings.SelectedBreath]
+    if npc and npc:GetPivot then
+        local hrp = safeHRP()
+        if hrp then hrp.CFrame = npc:GetPivot() end
+    end
+end })
+
+-- Misc Tab
+local MLeft = TabsUI.Misc:AddLeftGroupbox("Utilities")
+MLeft:AddToggle("UI_InfiniteJump", { Text = "Infinite Jump", Default = false, Callback = function(v) Settings.InfiniteJump = v end })
+MLeft:AddToggle("UI_AutoPickup", {
+    Text = "Auto Pickup",
+    Default = false,
+    Callback = function(v)
+        Settings.AutoPickup = v
+        if v then
+            _G.AutoPickEnabled = true
+            spawn(function()
+                while _G.AutoPickEnabled do
+                    task.wait(0.3)
+                    local remote = ReplicatedStorage.Remotes.Async
+                    local char = safeCharacter()
+                    if not char or not char:FindFirstChild("HumanoidRootPart") then continue end
+                    for _, item in ipairs(Workspace:GetChildren()) do
+                        if item.Name == "DropItem" then
+                            local ok, pos = pcall(function() return item.Position end)
+                            if ok and pos and (char.HumanoidRootPart.Position - pos).Magnitude <= 100 then
+                                pcall(function() remote:FireServer("Character", "Interaction", item) end)
+                            end
+                        end
+                    end
+                end
+            end)
+        else
+            _G.AutoPickEnabled = false
+        end
+    end,
+})
+MLeft:AddToggle("UI_NoClip", { Text = "NoClip", Default = false, Callback = function(v)
+    Settings.NoClip = v
+    if v then noclipConn = RunService.Stepped:Connect(noclip) else if noclipConn then noclipConn:Disconnect(); noclipConn = nil end end
+end })
+MLeft:AddButton({ Text = "Remove Fog", Func = function()
+    local lighting = game:GetService("Lighting")
+    local atmosphere = lighting:FindFirstChildOfClass("Atmosphere")
+    if atmosphere then
+        atmosphere.Density = 0
+        atmosphere.Glare = 0
+        atmosphere.Haze = 0
+    end
+end })
+MLeft:AddButton({ Text = "Infinite Energy (toggle)", Func = function()
+    Settings.InfiniteEnergy = not Settings.InfiniteEnergy
+    if Settings.InfiniteEnergy then
+        spawn(function()
+            while Settings.InfiniteEnergy do
+                task.wait(0.1)
+                local player = Players.LocalPlayer
+                if player and player:FindFirstChild("Stamina") then
+                    pcall(function() player.Stamina.Value = math.huge end)
+                end
+            end
+        end)
+    end
+end })
+MLeft:AddButton({ Text = "Infinite Health (one-shot)", Func = function()
+    pcall(function() ReplicatedStorage.Remotes.Async:FireServer("Character", "FallDamageServer", 0/0) end)
+end })
+
+-- ESP toggle
+MLeft:AddToggle("UI_ESP", {
+    Text = "Light ESP",
+    Default = false,
+    Callback = function(v) ESP_ENABLED = v end,
+})
+
+-- Dupe Tab
+local DLeft = TabsUI.Dupe:AddLeftGroupbox("Duplicate Items")
+DLeft:AddInput("UI_DupeInput", { Default = "", Numeric = false, Finished = false, Text = "Item Name", Placeholder = "Item Name", Callback = function(v) Settings.SelectedItem = v end })
+DLeft:AddDropdown("UI_ItemList", { Values = {
+    "Wipe Potion", "Combat Potion", "Breath Indict", "Muzan Blood", "Perfect Crystal", "Green Jewel", "Red Jewel", "Gold Crown", "Ancient Coin", "Golden Ring", "Gold Jar", "Gold Goblet", "Iron Ore", "Sun Ore", "Demon Horn", "Broken Nichirin", "Blue Horn","Green Horn","Demon Collar","Crystal Key","Weapon Parts", "Crystal Essence","Dark Thunder Essence", "Premium Meat", "Meat", "Soup", "Bread"
+}, Default = 1, Text = "Item List", Callback = function(v) Settings.SelectedItem = v end })
+DLeft:AddButton({ Text = "CLICK HERE TO DUPE", Func = function() dupeItemByName(Settings.SelectedItem) end })
+
+-- UI Settings Tab
+local UILeft = TabsUI.UI:AddLeftGroupbox("Menu")
+UILeft:AddButton({ Text = "Unload UI", Func = function() Library:Unload() end })
+
+-- Hook SaveManager / ThemeManager
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder("DemonfallHub")
+SaveManager:SetFolder("DemonfallHub/specific-game")
+SaveManager:SetSubFolder("specific-place")
+SaveManager:BuildConfigSection(TabsUI.Misc)
+ThemeManager:ApplyToTab(TabsUI.Misc)
+
+Library:OnUnload(function()
+    cancelCurrentTween()
+    clearESP()
+    for k,_ in pairs(loopThreads) do loopThreads[k] = nil end
+    print("Demonfall UI unloaded.")
+end)
+
+print("Demonfall | Improved Edition loaded - Linoria UI active.")
