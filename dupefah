@@ -1,0 +1,162 @@
+--// SERVICES
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LOCAL_PLAYER = Players.LocalPlayer
+
+--// REMOTES
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local SaveHotbarEvent = Remotes:WaitForChild("SaveHotbarEvent")
+local GiftRequestEvent = Remotes:WaitForChild("GiftRequestEvent")
+local GiftAcceptEvent = Remotes:WaitForChild("GiftAcceptEvent")
+local FrameOpenEvent = Remotes:WaitForChild("FrameOpenEvent")
+
+--// BRAINROTS LIST
+local Brainrots = {
+  {tool = "Rainbow_Smurfo_Gatto__Volcano", display = "Smurf Gatto"},
+	{tool = "Rainbow_Chillin_Chili__Sea", display = "Chillin Chili"},
+	{tool = "Rainbow_Swag_Soda__Volcano", display = "Swag Soda"},
+}
+local selectedIndex = 1
+
+--==============================
+--// UI SETUP
+--==============================
+local PlayerGui = LOCAL_PLAYER:WaitForChild("PlayerGui")
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "GiftUI"
+screenGui.Parent = PlayerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 350, 0, 300)
+mainFrame.Position = UDim2.new(0.5, -175, 0.5, -150)
+mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+mainFrame.BorderSizePixel = 3
+mainFrame.Parent = screenGui
+
+-- Make frame draggable
+mainFrame.Active = true
+mainFrame.Draggable = true
+
+-- Function to create UI elements centered
+local function createCenteredElement(parent, sizeY, offsetY, elementType, properties)
+	local element = Instance.new(elementType)
+	element.Size = UDim2.new(0.9, 0, 0, sizeY)
+	element.Position = UDim2.new(0.5, 0, 0, offsetY)
+	element.AnchorPoint = Vector2.new(0.5, 0)
+	for k,v in pairs(properties) do
+		element[k] = v
+	end
+	element.Parent = parent
+	return element
+end
+
+-- Title
+createCenteredElement(mainFrame, 30, 10, "TextLabel", {
+	Text = "Gift Automation UI",
+	TextScaled = true,
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundColor3 = Color3.fromRGB(45,45,45)
+})
+
+-- TextBox for target player
+local targetBox = createCenteredElement(mainFrame, 30, 50, "TextBox", {
+	PlaceholderText = "Enter target player name",
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundColor3 = Color3.fromRGB(70,70,70)
+})
+
+-- Dropdown for Brainrots selection
+local dropdownBtn = createCenteredElement(mainFrame, 30, 90, "TextButton", {
+	Text = "Selected: " .. Brainrots[selectedIndex].display,
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundColor3 = Color3.fromRGB(70,70,70)
+})
+
+dropdownBtn.MouseButton1Click:Connect(function()
+	selectedIndex += 1
+	if selectedIndex > #Brainrots then selectedIndex = 1 end
+	dropdownBtn.Text = "Selected: " .. Brainrots[selectedIndex].display
+end)
+
+-- Auto-Accept Toggle
+local autoAcceptBtn = createCenteredElement(mainFrame, 30, 130, "TextButton", {
+	Text = "Auto-Accept: OFF",
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundColor3 = Color3.fromRGB(70,70,70)
+})
+
+local autoAcceptEnabled = false
+autoAcceptBtn.MouseButton1Click:Connect(function()
+	autoAcceptEnabled = not autoAcceptEnabled
+	autoAcceptBtn.Text = "Auto-Accept: " .. (autoAcceptEnabled and "ON" or "OFF")
+end)
+
+-- Gifting Toggle Button
+local giftingBtn = createCenteredElement(mainFrame, 30, 170, "TextButton", {
+	Text = "Gifting: OFF",
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundColor3 = Color3.fromRGB(70,70,70)
+})
+
+local giftingEnabled = false
+giftingBtn.MouseButton1Click:Connect(function()
+	giftingEnabled = not giftingEnabled
+	giftingBtn.Text = "Gifting: " .. (giftingEnabled and "ON" or "OFF")
+end)
+
+-- Credit Text
+createCenteredElement(mainFrame, 20, 250, "TextLabel", {
+	Text = "Made by SylarExploit and Dan Bns",
+	TextColor3 = Color3.fromRGB(255,255,255),
+	BackgroundTransparency = 1,
+	TextScaled = true
+})
+
+--==============================
+--// AUTO ACCEPT LOOP
+--==============================
+task.spawn(function()
+	while true do
+		if autoAcceptEnabled then
+			FrameOpenEvent:FireServer(true)
+			GiftAcceptEvent:FireServer()
+			FrameOpenEvent:FireServer(false)
+		end
+		task.wait()
+	end
+end)
+
+--==============================
+--// GIFT LOOP
+--==============================
+task.spawn(function()
+	while true do
+		task.wait(0.5)
+		if giftingEnabled then
+			local targetName = targetBox.Text
+			local targetPlayer = Players:FindFirstChild(targetName)
+			if not targetPlayer then continue end
+
+			local toolName = Brainrots[selectedIndex].tool
+			local backpack = LOCAL_PLAYER.Backpack
+
+			local toolInstance = backpack:FindFirstChild(toolName)
+			if toolInstance then
+				GiftRequestEvent:FireServer(targetPlayer, toolInstance)
+			end
+		end
+	end
+end)
+
+--==============================
+--// RGB BORDER EFFECT
+--==============================
+task.spawn(function()
+	local hue = 0
+	while true do
+		hue = (hue + 1) % 360
+		mainFrame.BorderColor3 = Color3.fromHSV(hue/360, 1, 1)
+		task.wait(0.03)
+	end
+end)
